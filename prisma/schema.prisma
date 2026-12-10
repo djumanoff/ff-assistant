@@ -1,0 +1,223 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  OPERATOR
+  CLIENT
+}
+
+enum SupplyStatus {
+  DRAFT // создана
+  IN_PROGRESS // идёт сборка
+  PACKED // собрана
+  SHIPPED // отгружена
+}
+
+enum DocumentType {
+  SHIPPING_LIST
+  ACT
+}
+
+model User {
+  id           String   @id @default(cuid())
+  login        String   @unique
+  passwordHash String
+  name         String
+  role         Role
+  active       Boolean  @default(true)
+  // Для роли CLIENT: к какому клиенту привязан вход
+  clientId     String?
+  client       Client?  @relation(fields: [clientId], references: [id])
+  createdAt    DateTime @default(now())
+
+  supplies  Supply[]   @relation("SupplyOperator")
+  scanLogs  ScanLog[]
+  acts      Act[]
+  documents Document[]
+}
+
+model Client {
+  id            String   @id @default(cuid())
+  name          String // короткое название / ФИО контрагента
+  legalName     String? // полное юр. наименование
+  inn           String?
+  kpp           String?
+  ogrn          String?
+  legalAddress  String?
+  actualAddress String?
+  bankName      String?
+  bik           String?
+  account       String? // расчётный счёт
+  corrAccount   String? // корр. счёт
+  director      String?
+  phone         String?
+  email         String?
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  users     User[]
+  products  Product[]
+  supplies  Supply[]
+  acts      Act[]
+  documents Document[]
+}
+
+model Warehouse {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  address   String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  boxes     Box[]
+}
+
+model Product {
+  id        String   @id @default(cuid())
+  clientId  String
+  client    Client   @relation(fields: [clientId], references: [id])
+  barcode   String
+  name      String?
+  article   String? // артикул продавца / nmID
+  size      String?
+  createdAt DateTime @default(now())
+
+  @@unique([clientId, barcode])
+}
+
+model Supply {
+  id         String       @id @default(cuid())
+  number     Int          @unique @default(autoincrement()) // номер задания
+  clientId   String
+  client     Client       @relation(fields: [clientId], references: [id])
+  operatorId String
+  operator   User         @relation("SupplyOperator", fields: [operatorId], references: [id])
+  status     SupplyStatus @default(DRAFT)
+  wbNumber   String? // номер поставки в ЛК WB (если есть)
+  comment    String?
+  createdAt  DateTime     @default(now())
+  updatedAt  DateTime     @updatedAt
+
+  boxes     Box[]
+  scanLogs  ScanLog[]
+  acts      Act[]
+  documents Document[]
+}
+
+model Box {
+  id          String     @id @default(cuid())
+  supplyId    String
+  supply      Supply     @relation(fields: [supplyId], references: [id], onDelete: Cascade)
+  number      Int // номер коробки, выбирается оператором
+  warehouseId String?
+  warehouse   Warehouse? @relation(fields: [warehouseId], references: [id])
+  createdAt   DateTime   @default(now())
+
+  items    BoxItem[]
+  scanLogs ScanLog[]
+
+  @@unique([supplyId, number])
+}
+
+model BoxItem {
+  id        String   @id @default(cuid())
+  boxId     String
+  box       Box      @relation(fields: [boxId], references: [id], onDelete: Cascade)
+  barcode   String
+  quantity  Int
+  updatedAt DateTime @updatedAt
+
+  @@unique([boxId, barcode])
+}
+
+// Журнал всех сканов и правок количества (движение товара, отмена)
+model ScanLog {
+  id        String   @id @default(cuid())
+  supplyId  String
+  supply    Supply   @relation(fields: [supplyId], references: [id], onDelete: Cascade)
+  boxId     String?
+  box       Box?     @relation(fields: [boxId], references: [id], onDelete: SetNull)
+  barcode   String
+  delta     Int
+  kind      String   @default("scan") // scan | adjust | move
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  undone    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([supplyId, createdAt])
+}
+
+model Service {
+  id           String   @id @default(cuid())
+  name         String
+  defaultPrice Decimal? @db.Decimal(12, 2)
+  sortOrder    Int      @default(0)
+  active       Boolean  @default(true)
+}
+
+model Act {
+  id           String   @id @default(cuid())
+  number       Int      @unique @default(autoincrement())
+  date         DateTime @default(now())
+  clientId     String
+  client       Client   @relation(fields: [clientId], references: [id])
+  supplyId     String?
+  supply       Supply?  @relation(fields: [supplyId], references: [id], onDelete: SetNull)
+  taskNumber   String // номер задания
+  operatorName String
+  // Реквизиты на момент создания акта
+  clientSnapshot   Json
+  executorSnapshot Json
+  total        Decimal  @db.Decimal(14, 2)
+  createdById  String
+  createdBy    User     @relation(fields: [createdById], references: [id])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  lines     ActLine[]
+  documents Document[]
+}
+
+model ActLine {
+  id        String  @id @default(cuid())
+  actId     String
+  act       Act     @relation(fields: [actId], references: [id], onDelete: Cascade)
+  name      String
+  price     Decimal @db.Decimal(12, 2)
+  quantity  Decimal @db.Decimal(12, 2)
+  sum       Decimal @db.Decimal(14, 2)
+  sortOrder Int
+}
+
+// Сохранённые документы: снимок данных, из которого строятся xlsx/pdf/docx
+model Document {
+  id          String       @id @default(cuid())
+  type        DocumentType
+  title       String
+  clientId    String
+  client      Client       @relation(fields: [clientId], references: [id])
+  supplyId    String?
+  supply      Supply?      @relation(fields: [supplyId], references: [id], onDelete: SetNull)
+  actId       String?
+  act         Act?         @relation(fields: [actId], references: [id], onDelete: Cascade)
+  data        Json
+  createdById String
+  createdBy   User         @relation(fields: [createdById], references: [id])
+  createdAt   DateTime     @default(now())
+
+  @@index([clientId, createdAt])
+}
+
+model Setting {
+  key   String @id
+  value Json
+}
